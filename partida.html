@@ -67,10 +67,27 @@
 
       <div class="layout-detalhe" style="margin-top:24px">
         <div>
+          <!-- Sala do jogo: o código criado dentro do Bellator -->
+          <div class="caixa" id="caixaSala" hidden>
+            <h3>Sala do jogo</h3>
+            <p style="font-size:.82rem; margin-bottom:14px">1) Abra o Bellator, crie uma sala e copie o código. 2) Cole o código aqui e salve. 3) O outro jogador copia o código daqui e entra na mesma sala pelo jogo.</p>
+            <div id="codigoSalaAtual"></div>
+            <form class="formulario-chat" id="formSala">
+              <input type="text" id="codigoSala" maxlength="60" placeholder="Cole aqui o código da sala" aria-label="Código da sala">
+              <button class="btn btn-primary btn-sm" type="submit">SALVAR</button>
+            </form>
+          </div>
+
           <!-- Enviar resultado: só aparece para organizador e jogadores da partida -->
           <div class="caixa" id="caixaResultado" hidden>
             <h3>Enviar resultado</h3>
-            <p style="font-size:.82rem; margin-bottom:16px">Digite quantas rodadas cada lado venceu. O vencedor avança automaticamente no chaveamento e o ranking é atualizado.</p>
+            <p style="font-size:.82rem; margin-bottom:16px" id="textoResultado">Digite quantas rodadas cada lado venceu. O vencedor avança automaticamente no chaveamento e o ranking é atualizado.</p>
+            <div class="campo" id="campoProva" style="margin-bottom:16px">
+              <label for="provaPrint">Print da tela final da partida</label>
+              <input type="file" id="provaPrint" accept="image/*" form="formResultado">
+              <small style="color:var(--dim)">Cada lado envia o seu placar e o seu print. Se os dois placares forem iguais, o resultado é confirmado sozinho.</small>
+            </div>
+            <p style="font-size:.82rem; margin-bottom:16px" id="estadoEnvios"></p>
             <form class="formulario-placar" id="formResultado">
               <div class="campo">
                 <label for="placarA" id="rotuloPlacarA">Lado A</label>
@@ -91,6 +108,13 @@
             <div class="opcoes" id="opcoesGuerreiro"></div>
             <!-- Abre o jogo já ligado a esta partida (o endereço é montado em js/paginas/partida.js) -->
             <a class="btn btn-primary" id="botaoAbrirJogo" href="jogar.html" style="margin-top:16px">▶ ABRIR O BELLATOR</a>
+          </div>
+
+          <!-- Prints enviados pelos dois lados -->
+          <div class="caixa" id="caixaProvas" hidden>
+            <h3>Prints da partida</h3>
+            <p style="font-size:.82rem; margin-bottom:14px" id="avisoDisputa"></p>
+            <div class="formulario-grade" id="provasPartida"></div>
           </div>
 
           <!-- Escalações -->
@@ -161,6 +185,7 @@
 </footer>
 
 <!-- Ordem importa: dados -> banco -> comum -> script da página -->
+<script src="js/config.js"></script>
 <script src="js/dados.js"></script>
 <script src="js/banco.js"></script>
 <script src="js/comum.js"></script>

@@ -42,7 +42,7 @@ chaveamento é montado sozinho e o ranking é atualizado conforme os resultados 
 ## Tecnologias utilizadas
 
 - HTML, CSS e JavaScript (sem frameworks)
-- localStorage do navegador para guardar os dados nesta versão
+- Supabase (PostgreSQL online) para guardar os dados; sem configurar, usa o localStorage do navegador
 - MySQL para a modelagem do banco de dados
 - Unity (C#) para o jogo, publicado no itch.io
 - Figma para o protótipo das telas
@@ -61,10 +61,11 @@ partida, guerreiro e resultado_jogo.
 
 ![DER](documentacao/DER-simplificado.png)
 
-Nesta versão, o site ainda não tem servidor, então os dados ficam salvos no próprio navegador.
-A estrutura usada é a mesma do banco: cada tabela corresponde a uma lista dentro do arquivo
-`js/banco.js`. Os scripts SQL servem para criar esse banco no MySQL, quando o projeto tiver um
-back-end.
+O site guarda os dados no Supabase (PostgreSQL online): cada lista do arquivo `js/banco.js`
+vira linhas da tabela `registros`. A ligação é configurada em `js/config.js` e o passo a passo
+está em `supabase/LEIA-ME.md`. Se `js/config.js` ficar vazio, o site volta a guardar tudo no
+navegador (localStorage). Os scripts MySQL da pasta `arquivos-adicionais/sql` continuam sendo
+a modelagem relacional completa do projeto.
 
 ## Arquivos adicionais
 

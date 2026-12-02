@@ -1,8 +1,11 @@
 /* =====================================================================
    banco.js — "BANCO DE DADOS" E REGRAS DA RIVALS ARENA
    ---------------------------------------------------------------------
-   Como o site ainda não tem servidor, guardamos tudo no localStorage
-   do navegador, dentro de um único objeto chamado `banco`:
+   Os dados ficam dentro de um único objeto chamado `banco`. Onde ele é
+   guardado depende do arquivo js/config.js:
+     - com SUPABASE_URL e SUPABASE_ANON_KEY preenchidos: no banco online
+       (Supabase), compartilhado entre todos os jogadores;
+     - com eles vazios: no localStorage do navegador (como antes).
 
      banco.jogadores      lista de jogadores (contas)
      banco.times          lista de times
@@ -31,13 +34,236 @@ const MAXIMO_MEMBROS_TIME = 6;
 const GUERREIROS = ['Secutor', 'Retiarius', 'Sagittarius', 'Dimachaerus'];
 const MODOS_DE_JOGO = ['Mata-Mata', 'Estandarte do Império', 'Fuga do Coliseu'];
 
-let banco = null;
-banco = carregarBanco();
+/* =========================== NUVEM (SUPABASE) ===========================
+   Cada item de cada lista do `banco` vira uma linha da tabela `registros`:
+     colecao = nome da lista ('jogadores', 'torneios', 'partidas'...)
+     id      = id do item
+     dados   = o item inteiro, em JSON
+   As páginas continuam usando o `banco` normalmente. Este bloco só
+   LÊ tudo da nuvem quando a página abre e ENVIA o que mudou a cada
+   salvarBanco().
+   As chamadas são síncronas (XMLHttpRequest) de propósito: assim nenhuma
+   página precisou ser reescrita. É simples e funciona bem para um site
+   deste tamanho. */
+
+const NUVEM_ATIVA = typeof SUPABASE_URL === 'string' && SUPABASE_URL !== '' &&
+                    typeof SUPABASE_ANON_KEY === 'string' && SUPABASE_ANON_KEY !== '';
+let nuvemComErro = false;        // true = não conseguimos falar com o Supabase nesta visita
+let fotografiaNuvem = {};        // "colecao|id" -> JSON do item como está na nuvem
+let ultimaAtualizacaoNuvem = Date.now();
+
+// Listas em que o item mais novo fica no começo (o app usa unshift nelas)
+const MAIS_NOVO_PRIMEIRO = { torneios: 'criadoEm', notificacoes: 'data', resultadosDoJogo: 'data' };
+
+function cabecalhosNuvem() {
+  const h = { 'apikey': SUPABASE_ANON_KEY, 'Content-Type': 'application/json' };
+  if (SUPABASE_ANON_KEY.indexOf('eyJ') === 0) h['Authorization'] = 'Bearer ' + SUPABASE_ANON_KEY;
+  return h;
+}
+
+function enderecoNuvem(caminho) { return SUPABASE_URL.replace(/\/+$/, '') + caminho; }
+
+// Pedido síncrono. Devolve o JSON da resposta (ou null) e lança erro se falhar.
+function pedidoNuvem(metodo, caminho, corpo, prefer) {
+  const xhr = new XMLHttpRequest();
+  xhr.open(metodo, enderecoNuvem(caminho), false);
+  const cab = cabecalhosNuvem();
+  Object.keys(cab).forEach(function (k) { xhr.setRequestHeader(k, cab[k]); });
+  if (prefer) xhr.setRequestHeader('Prefer', prefer);
+  xhr.send(corpo ? JSON.stringify(corpo) : null);
+  if (xhr.status < 200 || xhr.status >= 300) {
+    throw new Error('Supabase respondeu ' + xhr.status + ': ' + xhr.responseText);
+  }
+  return xhr.responseText ? JSON.parse(xhr.responseText) : null;
+}
+
+const LINHAS_POR_PAGINA = 1000;
+const FILTRO_SEM_PROVAS = 'select=colecao,id,dados&colecao=neq.provas&order=ordem.asc';
+
+// Lê todas as linhas (menos os prints das partidas, que são pesados)
+function lerLinhasDaNuvem() {
+  let todas = [];
+  let inicio = 0;
+  while (true) {
+    const lote = pedidoNuvem('GET', '/rest/v1/registros?' + FILTRO_SEM_PROVAS + '&limit=' + LINHAS_POR_PAGINA + '&offset=' + inicio) || [];
+    todas = todas.concat(lote);
+    if (lote.length < LINHAS_POR_PAGINA) break;
+    inicio += LINHAS_POR_PAGINA;
+  }
+  return todas;
+}
+
+// Versão sem travar a página (usada na atualização automática da partida)
+async function lerLinhasDaNuvemAsync() {
+  let todas = [];
+  let inicio = 0;
+  while (true) {
+    const resp = await fetch(enderecoNuvem('/rest/v1/registros?' + FILTRO_SEM_PROVAS + '&limit=' + LINHAS_POR_PAGINA + '&offset=' + inicio), { headers: cabecalhosNuvem() });
+    if (!resp.ok) throw new Error('Supabase respondeu ' + resp.status);
+    const lote = await resp.json();
+    todas = todas.concat(lote);
+    if (lote.length < LINHAS_POR_PAGINA) break;
+    inicio += LINHAS_POR_PAGINA;
+  }
+  return todas;
+}
+
+// Chave de um item dentro da lista (itens simples, como e-mails, usam o próprio texto)
+function chaveDoItem(item) {
+  if (typeof item === 'string') return item;
+  if (item && item.id != null) return String(item.id);
+  if (item && item.protocolo != null) return String(item.protocolo);
+  return null;
+}
+
+// Transforma as linhas da nuvem em um objeto `banco` novo (sem mexer no atual)
+function montarBancoDasLinhas(linhas) {
+  const novo = {};
+  Object.keys(DADOS_INICIAIS).forEach(function (c) {
+    if (Array.isArray(DADOS_INICIAIS[c])) novo[c] = [];
+  });
+  linhas.forEach(function (l) {
+    if (!novo[l.colecao]) novo[l.colecao] = [];
+    novo[l.colecao].push(l.dados);
+  });
+  Object.keys(MAIS_NOVO_PRIMEIRO).forEach(function (c) {
+    const campo = MAIS_NOVO_PRIMEIRO[c];
+    if (novo[c]) novo[c].sort(function (a, b) { return a[campo] < b[campo] ? 1 : (a[campo] > b[campo] ? -1 : 0); });
+  });
+  return novo;
+}
+
+function refazerFotografiaNuvem() {
+  fotografiaNuvem = {};
+  Object.keys(banco).forEach(function (col) {
+    if (!Array.isArray(banco[col])) return;
+    banco[col].forEach(function (item) {
+      const id = chaveDoItem(item);
+      if (id !== null) fotografiaNuvem[col + '|' + id] = JSON.stringify(item);
+    });
+  });
+}
+
+// Atualiza o `banco` que já está na memória com o que veio da nuvem,
+// mantendo os mesmos objetos (assim nenhuma página perde a referência).
+function mesclarLinhasNaMemoria(linhas) {
+  const lido = montarBancoDasLinhas(linhas);
+  Object.keys(lido).forEach(function (col) {
+    if (!Array.isArray(banco[col])) { banco[col] = lido[col]; return; }
+    const locais = {};
+    banco[col].forEach(function (it) { const k = chaveDoItem(it); if (k !== null) locais[k] = it; });
+    const lista = lido[col].map(function (remoto) {
+      const local = locais[chaveDoItem(remoto)];
+      if (local && typeof local === 'object' && typeof remoto === 'object') {
+        Object.keys(local).forEach(function (p) { delete local[p]; });
+        Object.assign(local, remoto);
+        return local;
+      }
+      return remoto;
+    });
+    banco[col].splice(0, banco[col].length);
+    lista.forEach(function (it) { banco[col].push(it); });
+  });
+  refazerFotografiaNuvem();
+}
+
+// Manda para a nuvem só o que mudou desde a última leitura/gravação
+function enviarMudancasParaNuvem() {
+  const atual = {};
+  const subir = [];
+  Object.keys(banco).forEach(function (col) {
+    if (!Array.isArray(banco[col])) return;
+    banco[col].forEach(function (item) {
+      const id = chaveDoItem(item);
+      if (id === null) return;
+      const k = col + '|' + id;
+      const texto = JSON.stringify(item);
+      atual[k] = texto;
+      if (fotografiaNuvem[k] !== texto) subir.push({ colecao: col, id: id, dados: item, atualizado_em: new Date().toISOString() });
+    });
+  });
+
+  const apagar = {};
+  Object.keys(fotografiaNuvem).forEach(function (k) {
+    if (k in atual) return;
+    const corte = k.indexOf('|');
+    const col = k.slice(0, corte);
+    (apagar[col] = apagar[col] || []).push(k.slice(corte + 1));
+  });
+
+  for (let i = 0; i < subir.length; i += 100) {
+    pedidoNuvem('POST', '/rest/v1/registros?on_conflict=colecao,id', subir.slice(i, i + 100), 'resolution=merge-duplicates,return=minimal');
+  }
+  Object.keys(apagar).forEach(function (col) {
+    const ids = apagar[col].map(function (id) { return '"' + id.replace(/"/g, '') + '"'; }).join(',');
+    pedidoNuvem('DELETE', '/rest/v1/registros?colecao=eq.' + encodeURIComponent(col) + '&id=in.(' + encodeURIComponent(ids) + ')');
+  });
+  fotografiaNuvem = atual;
+}
+
+// Antes de cada ação do usuário (botão, formulário), puxa os dados mais novos.
+// Evita que alguém com a página aberta há tempo sobrescreva o que outro jogador fez.
+function atualizarAntesDeAgir() {
+  if (!NUVEM_ATIVA || nuvemComErro) return;
+  if (Date.now() - ultimaAtualizacaoNuvem < 1500) return;
+  try {
+    mesclarLinhasNaMemoria(lerLinhasDaNuvem());
+    ultimaAtualizacaoNuvem = Date.now();
+  } catch (erro) {
+    console.warn('Não foi possível atualizar os dados antes da ação.', erro);
+  }
+}
+
+// Atualização em segundo plano (a página da partida usa isto a cada poucos segundos).
+// Chama aoTerminar(true) se algo mudou.
+function atualizarBancoDaNuvem(aoTerminar) {
+  if (!NUVEM_ATIVA || nuvemComErro) { if (aoTerminar) aoTerminar(false); return; }
+  const antes = JSON.stringify(Object.keys(fotografiaNuvem).sort().map(function (k) { return fotografiaNuvem[k]; }));
+  lerLinhasDaNuvemAsync().then(function (linhas) {
+    mesclarLinhasNaMemoria(linhas);
+    ultimaAtualizacaoNuvem = Date.now();
+    const depois = JSON.stringify(Object.keys(fotografiaNuvem).sort().map(function (k) { return fotografiaNuvem[k]; }));
+    if (aoTerminar) aoTerminar(antes !== depois);
+  }).catch(function (erro) {
+    console.warn('Falha ao atualizar em segundo plano.', erro);
+    if (aoTerminar) aoTerminar(false);
+  });
+}
+
+if (NUVEM_ATIVA && typeof document !== 'undefined') {
+  ['click', 'submit', 'change'].forEach(function (tipo) {
+    document.addEventListener(tipo, function (evento) {
+      const alvo = evento.target;
+      if (tipo === 'click' && !(alvo && alvo.closest && alvo.closest('button, input[type=submit], label'))) return;
+      if (tipo === 'change' && !(alvo && (alvo.type === 'radio' || alvo.type === 'checkbox'))) return;
+      atualizarAntesDeAgir();
+    }, true);
+  });
+}
 
 
 /* =========================== BÁSICO =========================== */
 
+let banco = null;
+banco = carregarBanco();
+
 function carregarBanco() {
+  if (NUVEM_ATIVA) {
+    try {
+      const linhas = lerLinhasDaNuvem();
+      nuvemComErro = false;
+      if (linhas.length > 0) {
+        banco = montarBancoDasLinhas(linhas);
+        refazerFotografiaNuvem();
+        return banco;
+      }
+      // Tabela vazia (primeira vez): cria os dados de exemplo e envia para a nuvem
+      return criarBancoInicial();
+    } catch (erro) {
+      nuvemComErro = true;
+      console.warn('Não foi possível ler o banco online. Usando a cópia salva neste navegador.', erro);
+    }
+  }
   try {
     const texto = localStorage.getItem(CHAVE_BANCO);
     if (texto) return JSON.parse(texto);
@@ -49,9 +275,17 @@ function carregarBanco() {
 
 function salvarBanco() {
   try {
-    localStorage.setItem(CHAVE_BANCO, JSON.stringify(banco));
+    localStorage.setItem(CHAVE_BANCO, JSON.stringify(banco)); // cópia local (reserva)
   } catch (erro) {
     console.warn('Não foi possível salvar no navegador.', erro);
+  }
+  if (NUVEM_ATIVA && !nuvemComErro) {
+    try {
+      enviarMudancasParaNuvem();
+    } catch (erro) {
+      console.warn('Não foi possível salvar no banco online.', erro);
+      if (typeof mostrarAviso === 'function') mostrarAviso('Não foi possível salvar online agora. Tente de novo.', 'erro');
+    }
   }
 }
 
@@ -90,6 +324,8 @@ function criarBancoInicial() {
 }
 
 function restaurarDadosDeExemplo() {
+  // Com o banco online os dados são de todos: nunca apagamos a nuvem por aqui.
+  if (NUVEM_ATIVA) { localStorage.removeItem(CHAVE_SESSAO); return; }
   localStorage.removeItem(CHAVE_BANCO);
   localStorage.removeItem(CHAVE_SESSAO);
   banco = criarBancoInicial();
@@ -647,6 +883,139 @@ function registrarResultado(partidaId, placarA, placarB, demo) {
   salvarBanco();
   return { ok: true };
 }
+
+/* =========================== SALA DO JOGO + PRINTS ===========================
+   Como o jogo não abre o campeonato sozinho, a ponte é manual e simples:
+     1) um jogador cria a sala dentro do Bellator e cola o código aqui
+        (definirCodigoDaSala) - o outro jogador vê o código na partida;
+     2) depois de jogar, CADA lado envia o placar com um print da tela
+        (enviarResultadoComProva);
+     3) se os dois placares forem iguais, o resultado é registrado sozinho;
+        se forem diferentes, a partida fica "em disputa" e o organizador
+        decide olhando os prints. */
+
+function ladoDoJogadorNaPartida(partida, jogadorId) {
+  const torneio = buscarTorneio(partida.torneioId);
+  if (!torneio) return null;
+  if (jogadoresDoParticipante(torneio, partida.a).indexOf(jogadorId) !== -1) return 'a';
+  if (jogadoresDoParticipante(torneio, partida.b).indexOf(jogadorId) !== -1) return 'b';
+  return null;
+}
+
+function definirCodigoDaSala(partidaId, codigo) {
+  const eu = usuarioLogado();
+  const partida = buscarPartida(partidaId);
+  codigo = String(codigo || '').trim();
+  if (!eu || !partida) return { ok: false, erro: 'Entre na sua conta primeiro.' };
+  const torneio = buscarTorneio(partida.torneioId);
+  if (!souJogadorDaPartida(partida) && !souOrganizador(torneio)) return { ok: false, erro: 'Só quem joga a partida pode salvar o código da sala.' };
+  if (partida.status !== 'agendada') return { ok: false, erro: 'Esta partida já foi encerrada.' };
+  if (codigo.length < 2 || codigo.length > 60) return { ok: false, erro: 'Cole o código da sala (de 2 a 60 caracteres).' };
+
+  partida.codigoSala = codigo;
+  partida.codigoSalaPor = eu.id;
+  partida.codigoSalaEm = new Date().toISOString();
+
+  jogadoresDoParticipante(torneio, partida.a).concat(jogadoresDoParticipante(torneio, partida.b)).forEach(function (id) {
+    if (id !== eu.id) notificar(id, eu.usuario + ' criou a sala da partida. Código: ' + codigo, 'partida.html?id=' + partida.id);
+  });
+  salvarBanco();
+  return { ok: true };
+}
+
+// ---- prints guardados à parte (são pesados, não entram no `banco`) ----
+const CHAVE_PROVAS_LOCAL = 'rivals_arena_provas_v1';
+
+function gravarProva(partidaId, lado, prova) {
+  const id = partidaId + ':' + lado;
+  if (NUVEM_ATIVA && !nuvemComErro) {
+    pedidoNuvem('POST', '/rest/v1/registros?on_conflict=colecao,id',
+      [{ colecao: 'provas', id: id, dados: prova, atualizado_em: new Date().toISOString() }],
+      'resolution=merge-duplicates,return=minimal');
+    return;
+  }
+  let mapa = {};
+  try { mapa = JSON.parse(localStorage.getItem(CHAVE_PROVAS_LOCAL) || '{}'); } catch (e) { mapa = {}; }
+  mapa[id] = prova;
+  localStorage.setItem(CHAVE_PROVAS_LOCAL, JSON.stringify(mapa));
+}
+
+// Devolve { a: prova ou null, b: prova ou null }
+function lerProvas(partidaId) {
+  const resultado = { a: null, b: null };
+  try {
+    if (NUVEM_ATIVA && !nuvemComErro) {
+      const lista = '"' + partidaId + ':a","' + partidaId + ':b"';
+      const linhas = pedidoNuvem('GET', '/rest/v1/registros?select=id,dados&colecao=eq.provas&id=in.(' + encodeURIComponent(lista) + ')') || [];
+      linhas.forEach(function (l) {
+        if (l.id === partidaId + ':a') resultado.a = l.dados;
+        if (l.id === partidaId + ':b') resultado.b = l.dados;
+      });
+    } else {
+      const mapa = JSON.parse(localStorage.getItem(CHAVE_PROVAS_LOCAL) || '{}');
+      resultado.a = mapa[partidaId + ':a'] || null;
+      resultado.b = mapa[partidaId + ':b'] || null;
+    }
+  } catch (erro) {
+    console.warn('Não foi possível ler os prints.', erro);
+  }
+  return resultado;
+}
+
+// Cada lado envia placar + print. Resposta: { ok, estado: 'aguardando' | 'confirmado' | 'divergente' }
+function enviarResultadoComProva(partidaId, placarA, placarB, imagem) {
+  const eu = usuarioLogado();
+  const partida = buscarPartida(partidaId);
+  if (!eu || !partida) return { ok: false, erro: 'Entre na sua conta primeiro.' };
+  if (partida.status !== 'agendada') return { ok: false, erro: 'Esta partida já foi encerrada.' };
+  const lado = ladoDoJogadorNaPartida(partida, eu.id);
+  if (!lado) return { ok: false, erro: 'Só quem joga a partida envia o resultado com print.' };
+
+  placarA = parseInt(placarA, 10);
+  placarB = parseInt(placarB, 10);
+  if (isNaN(placarA) || isNaN(placarB) || placarA < 0 || placarB < 0) return { ok: false, erro: 'Digite placares válidos (0 ou mais).' };
+  if (placarA === placarB) return { ok: false, erro: 'Não pode haver empate: alguém precisa vencer.' };
+  if (!imagem) return { ok: false, erro: 'Anexe o print da tela final da partida.' };
+  if (imagem.length > 450000) return { ok: false, erro: 'O print ficou grande demais. Tente um print menor.' };
+
+  const agora = new Date().toISOString();
+  try {
+    gravarProva(partida.id, lado, { imagem: imagem, jogadorId: eu.id, em: agora });
+  } catch (erro) {
+    console.warn(erro);
+    return { ok: false, erro: 'Não foi possível enviar o print agora. Tente de novo.' };
+  }
+
+  const torneio = buscarTorneio(partida.torneioId);
+  const outroLado = lado === 'a' ? 'b' : 'a';
+  if (!partida.envios) partida.envios = {};
+  partida.envios[lado] = { placarA: placarA, placarB: placarB, jogadorId: eu.id, em: agora };
+  const outro = partida.envios[outroLado];
+
+  if (!outro) {
+    partida.disputa = false;
+    jogadoresDoParticipante(torneio, lado === 'a' ? partida.b : partida.a).forEach(function (id) {
+      notificar(id, eu.usuario + ' enviou o resultado da partida. Envie o seu placar e o seu print para confirmar.', 'partida.html?id=' + partida.id);
+    });
+    salvarBanco();
+    return { ok: true, estado: 'aguardando' };
+  }
+
+  if (outro.placarA === placarA && outro.placarB === placarB) {
+    partida.disputa = false;
+    const r = registrarResultado(partida.id, placarA, placarB); // já salva
+    return r.ok ? { ok: true, estado: 'confirmado' } : r;
+  }
+
+  partida.disputa = true;
+  notificar(torneio.organizador, 'Os placares enviados na partida ' + nomeParticipante(torneio, partida.a) + ' x ' + nomeParticipante(torneio, partida.b) + ' não batem. Veja os prints e decida.', 'partida.html?id=' + partida.id);
+  jogadoresDoParticipante(torneio, partida.a).concat(jogadoresDoParticipante(torneio, partida.b)).forEach(function (id) {
+    if (id !== torneio.organizador) notificar(id, 'Os placares enviados na partida não batem. O organizador vai decidir olhando os prints.', 'partida.html?id=' + partida.id);
+  });
+  salvarBanco();
+  return { ok: true, estado: 'divergente' };
+}
+
 
 function atualizarRanking(torneio, vencedorId, perdedorId) {
   jogadoresDoParticipante(torneio, vencedorId).forEach(function (id) {

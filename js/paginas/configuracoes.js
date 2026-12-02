@@ -41,6 +41,10 @@ document.getElementById('botaoSairConta').addEventListener('click', function () 
 });
 
 document.getElementById('botaoRestaurar').addEventListener('click', function () {
+  if (NUVEM_ATIVA) {
+    mostrarAviso('Com o banco online esta opção está desativada: os dados são compartilhados por todos.', 'erro');
+    return;
+  }
   if (!confirm('Apagar tudo o que foi criado neste navegador e voltar aos dados de exemplo?')) return;
   restaurarDadosDeExemplo();
   window.location.href = 'index.html';
