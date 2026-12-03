@@ -5,6 +5,7 @@
    ===================================================================== */
 
 const idDoTorneio = parametroDaUrl('id');
+verificarPrazosDoTorneio(idDoTorneio); // decide por W.O. as salas com prazo vencido
 let torneio = buscarTorneio(idDoTorneio);
 
 if (!torneio) {

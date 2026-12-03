@@ -72,34 +72,20 @@
           </div>
 
           <div class="campo inteiro">
-            <span class="rotulo">Tamanho das equipes *</span>
-            <div class="opcoes">
-              <label class="opcao"><input type="radio" name="modo" value="1v1" checked><span>1v1<small>Individual</small></span></label>
-              <label class="opcao"><input type="radio" name="modo" value="2v2"><span>2v2<small>Duplas</small></span></label>
-              <label class="opcao"><input type="radio" name="modo" value="3v3"><span>3v3<small>Trios</small></span></label>
+            <span class="rotulo">Modo do torneio</span>
+            <div class="caixa" style="padding:14px 16px; background:var(--panel-2)">
+              <b style="color:#fff">Duelo 1v1</b>
+              <small style="display:block; margin-top:4px">É o único modo multiplayer online do Bellator. O torneio tem vários duelos em eliminação simples até o duelo final.</small>
             </div>
-          </div>
-
-          <div class="campo">
-            <label for="modoDeJogo">Modo de jogo</label>
-            <select id="modoDeJogo" name="modoDeJogo">
-              <option>Mata-Mata</option>
-              <option>Estandarte do Império</option>
-              <option>Fuga do Coliseu</option>
-            </select>
-          </div>
-
-          <div class="campo">
-            <label for="formato">Formato</label>
-            <select id="formato" name="formato">
-              <option value="eliminacao">Eliminação simples (mata-mata)</option>
-              <option value="pontos">Pontos corridos (todos contra todos)</option>
-            </select>
+            <input type="hidden" name="modo" value="1v1">
+            <input type="hidden" name="modoDeJogo" value="Duelo 1v1">
+            <input type="hidden" name="formato" value="eliminacao">
           </div>
 
           <div class="campo">
             <label for="vagas">Vagas *</label>
             <select id="vagas" name="vagas">
+              <option>2</option>
               <option>4</option>
               <option selected>8</option>
               <option>16</option>
@@ -110,7 +96,23 @@
 
           <div class="campo">
             <label for="inicio">Início *</label>
-            <input type="datetime-local" id="inicio" name="inicio" required>
+            <div style="display:flex; gap:8px; flex-wrap:wrap">
+              <input type="datetime-local" id="inicio" name="inicio" required style="flex:1 1 200px; min-width:0">
+              <button class="btn btn-escuro btn-sm" type="button" id="botaoAgora">AGORA</button>
+            </div>
+            <small>Qualquer dia e horário vale. Quem criou pode iniciar o torneio quando quiser.</small>
+          </div>
+
+          <div class="campo">
+            <label for="prazoCodigoMin">Prazo para passar o código (min)</label>
+            <input type="number" id="prazoCodigoMin" name="prazoCodigoMin" min="1" max="30" value="5" inputmode="numeric">
+            <small>Quem for sorteado para criar a sala perde por W.O. se não enviar o código a tempo.</small>
+          </div>
+
+          <div class="campo">
+            <label for="prazoConfirmacaoMin">Prazo para confirmar a entrada (min)</label>
+            <input type="number" id="prazoConfirmacaoMin" name="prazoConfirmacaoMin" min="1" max="30" value="3" inputmode="numeric">
+            <small>O outro jogador perde por W.O. se não confirmar que entrou na sala a tempo.</small>
           </div>
 
           <div class="campo">

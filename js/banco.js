@@ -203,9 +203,9 @@ function enviarMudancasParaNuvem() {
 
 // Antes de cada ação do usuário (botão, formulário), puxa os dados mais novos.
 // Evita que alguém com a página aberta há tempo sobrescreva o que outro jogador fez.
-function atualizarAntesDeAgir() {
+function atualizarAntesDeAgir(forcar) {
   if (!NUVEM_ATIVA || nuvemComErro) return;
-  if (Date.now() - ultimaAtualizacaoNuvem < 1500) return;
+  if (!forcar && Date.now() - ultimaAtualizacaoNuvem < 1500) return;
   try {
     mesclarLinhasNaMemoria(lerLinhasDaNuvem());
     ultimaAtualizacaoNuvem = Date.now();
@@ -567,6 +567,15 @@ function textoFormato(torneio) {
   return torneio.formato === 'pontos' ? 'Pontos corridos' : 'Eliminação simples';
 }
 
+const PRAZO_CODIGO_PADRAO = 5;       // minutos
+const PRAZO_CONFIRMACAO_PADRAO = 3;  // minutos
+
+function limitarMinutos(valor, padrao) {
+  const n = parseInt(valor, 10);
+  if (isNaN(n)) return padrao;
+  return Math.min(30, Math.max(1, n));
+}
+
 function criarTorneio(dados) {
   const eu = usuarioLogado();
   if (!eu) return { ok: false, erro: 'Entre na sua conta para criar um torneio.' };
@@ -574,18 +583,23 @@ function criarTorneio(dados) {
   const nome = String(dados.nome || '').trim();
   const vagas = parseInt(dados.vagas, 10);
   if (nome.length < 3) return { ok: false, erro: 'Dê um nome com pelo menos 3 letras ao torneio.' };
-  if (['1v1', '2v2', '3v3'].indexOf(dados.modo) === -1) return { ok: false, erro: 'Escolha o tamanho das equipes.' };
   if (!(vagas >= 2 && vagas <= 64)) return { ok: false, erro: 'O número de vagas deve ficar entre 2 e 64.' };
-  if (!dados.inicio) return { ok: false, erro: 'Escolha a data e o horário de início.' };
+  // Qualquer data e horário vale (inclusive agora ou no passado), para facilitar testes.
+  const inicio = dados.inicio ? new Date(dados.inicio) : new Date();
+  if (isNaN(inicio.getTime())) return { ok: false, erro: 'Data de início inválida.' };
+  const prazoCodigoMin = limitarMinutos(dados.prazoCodigoMin, PRAZO_CODIGO_PADRAO);
+  const prazoConfirmacaoMin = limitarMinutos(dados.prazoConfirmacaoMin, PRAZO_CONFIRMACAO_PADRAO);
 
   const torneio = {
     id: gerarId('tr'),
     nome: nome,
-    modo: dados.modo,
-    modoDeJogo: dados.modoDeJogo || MODOS_DE_JOGO[0],
-    formato: dados.formato === 'pontos' ? 'pontos' : 'eliminacao',
+    modo: '1v1',                       // o Bellator só tem duelo 1v1 online
+    modoDeJogo: 'Duelo 1v1',
+    formato: 'eliminacao',             // vários duelos até o duelo final
+    prazoCodigoMin: prazoCodigoMin,    // tempo para o anfitrião passar o código da sala
+    prazoConfirmacaoMin: prazoConfirmacaoMin, // tempo para o outro jogador confirmar que entrou
     vagas: vagas,
-    inicio: new Date(dados.inicio).toISOString(),
+    inicio: inicio.toISOString(),
     premio: String(dados.premio || '').trim() || 'Sem premiação',
     regiao: dados.regiao || 'Brasil',
     organizador: eu.id,
@@ -704,6 +718,7 @@ function iniciarTorneio(torneioId, demo) {
         notificar(jogadorId, torneio.nome + ' começou! Confira sua primeira partida.', 'torneio.html?id=' + torneio.id + '#chaveamento');
       });
     });
+    prepararSalasPendentes(torneio);
   }
   salvarBanco();
   return { ok: true };
@@ -856,7 +871,14 @@ function registrarResultado(partidaId, placarA, placarB, demo) {
   if (isNaN(placarA) || isNaN(placarB) || placarA < 0 || placarB < 0) return { ok: false, erro: 'Digite placares válidos (0 ou mais).' };
   if (placarA === placarB) return { ok: false, erro: 'Não pode haver empate: alguém precisa vencer.' };
 
+  aplicarResultado(partida, placarA, placarB, demo);
+  return { ok: true };
+}
+
+// Grava o resultado, atualiza ranking/chaveamento e salva (usado também pelo W.O.)
+function aplicarResultado(partida, placarA, placarB, demo) {
   const torneio = buscarTorneio(partida.torneioId);
+  if (partida.sala) partida.sala.fase = 'encerrada';
   partida.placarA = placarA;
   partida.placarB = placarB;
   partida.vencedor = placarA > placarB ? partida.a : partida.b;
@@ -880,14 +902,14 @@ function registrarResultado(partidaId, placarA, placarB, demo) {
     finalizarTorneio(torneio, partida.vencedor, demo);
   }
 
+  if (!demo) prepararSalasPendentes(torneio);
   salvarBanco();
-  return { ok: true };
 }
 
 /* =========================== SALA DO JOGO + PRINTS ===========================
    Como o jogo não abre o campeonato sozinho, a ponte é manual e simples:
-     1) um jogador cria a sala dentro do Bellator e cola o código aqui
-        (definirCodigoDaSala) - o outro jogador vê o código na partida;
+     1) o jogador sorteado cria a sala dentro do Bellator e cola o código aqui
+        (informarCodigoDaSala); o outro entra e confirma (confirmarEntradaNaSala);
      2) depois de jogar, CADA lado envia o placar com um print da tela
         (enviarResultadoComProva);
      3) se os dois placares forem iguais, o resultado é registrado sozinho;
@@ -902,23 +924,214 @@ function ladoDoJogadorNaPartida(partida, jogadorId) {
   return null;
 }
 
-function definirCodigoDaSala(partidaId, codigo) {
+/* ---- SALA DO DUELO (regras no estilo "modo desafio") ----
+   Quando uma partida 1v1 fica pronta, o site SORTEIA um dos dois jogadores
+   para criar a sala no Bellator e passar o código:
+     fase 'codigo'       -> o anfitrião tem X minutos para colar o código aqui;
+                            se não colar, perde por W.O.
+     fase 'confirmacao'  -> o outro jogador tem Y minutos para confirmar que
+                            entrou na sala; se não confirmar, perde por W.O.
+     fase 'jogando'      -> sala confirmada: jogam e cada lado envia placar + print.
+   Os prazos são conferidos por quem abrir a partida/torneio (não há servidor). */
+
+function jogadoresDaSala(partida) {
+  const s = partida.sala;
+  return s ? [s.anfitriao, s.convidado] : [];
+}
+
+function prepararSala(partida, torneio) {
+  if (!torneio || torneio.modo !== '1v1' || !partida.a || !partida.b || partida.sala) return false;
+  const sorteado = Math.random() < 0.5;
+  const anfitriao = sorteado ? partida.a : partida.b;
+  const convidado = sorteado ? partida.b : partida.a;
+  const agora = new Date();
+  partida.data = agora.toISOString(); // a partida fica "ao vivo" a partir do sorteio
+  partida.sala = {
+    anfitriao: anfitriao,
+    convidado: convidado,
+    fase: 'codigo',
+    sorteadoEm: agora.toISOString(),
+    prazo: new Date(agora.getTime() + torneio.prazoCodigoMin * 60000 || PRAZO_CODIGO_PADRAO * 60000).toISOString(),
+    codigo: null,
+    codigoEm: null,
+    confirmouEm: null
+  };
+  const nomeAnfitriao = nomeParticipante(torneio, anfitriao);
+  notificar(anfitriao, 'Você foi sorteado para criar a sala! Cole o código na partida em até ' + (torneio.prazoCodigoMin || PRAZO_CODIGO_PADRAO) + ' min ou perde por W.O.', 'partida.html?id=' + partida.id);
+  notificar(convidado, nomeAnfitriao + ' foi sorteado para criar a sala. Fique de olho: o código aparece na partida.', 'partida.html?id=' + partida.id);
+  return true;
+}
+
+// Prepara a sala de toda partida 1v1 que já está pronta e ainda não tem sala
+function prepararSalasPendentes(torneio) {
+  partidasDoTorneio(torneio.id).forEach(function (p) {
+    if (p.status === 'agendada') prepararSala(p, torneio);
+  });
+}
+
+// Partidas antigas (criadas antes das salas) ganham a sala quando alguém as abre
+function garantirSala(partidaId) {
+  const partida = buscarPartida(partidaId);
+  if (!partida || partida.sala || partida.status !== 'agendada') return false;
+  const torneio = buscarTorneio(partida.torneioId);
+  if (!prepararSala(partida, torneio)) return false;
+  salvarBanco();
+  return true;
+}
+
+// Se o prazo da fase atual acabou, quem não cumpriu perde por W.O.
+function conferirPrazoDaSala(partida) {
+  const s = partida.sala;
+  if (!s || partida.status !== 'agendada') return false;
+  if (s.fase !== 'codigo' && s.fase !== 'confirmacao') return false;
+  if (new Date(s.prazo) > new Date()) return false;
+
+  const perdedor = s.fase === 'codigo' ? s.anfitriao : s.convidado;
+  const motivo = s.fase === 'codigo' ? 'não enviou o código da sala a tempo' : 'não confirmou a entrada na sala a tempo';
+  decidirPorWO(partida, perdedor, motivo);
+  return true;
+}
+
+// Dá a vitória por W.O. ao adversário de `perdedor`
+function decidirPorWO(partida, perdedor, motivo) {
+  const torneio = buscarTorneio(partida.torneioId);
+  const vencedor = perdedor === partida.a ? partida.b : partida.a;
+  partida.wo = { perdedor: perdedor, motivo: motivo, em: new Date().toISOString() };
+  const venceuA = partida.a === vencedor;
+  aplicarResultado(partida, venceuA ? 1 : 0, venceuA ? 0 : 1, false);
+  notificar(vencedor, 'Você venceu por W.O.: ' + nomeParticipante(torneio, perdedor) + ' ' + motivo + '.', 'partida.html?id=' + partida.id);
+  notificar(perdedor, 'Você perdeu por W.O.: ' + motivo + '.', 'partida.html?id=' + partida.id);
+}
+
+// Confere os prazos de UMA partida (puxando antes os dados mais novos)
+function verificarPrazoDaPartida(partidaId) {
+  atualizarAntesDeAgir(true);
+  const partida = buscarPartida(partidaId);
+  return !!partida && conferirPrazoDaSala(partida);
+}
+
+// Confere os prazos de todas as partidas de um torneio
+function verificarPrazosDoTorneio(torneioId) {
+  atualizarAntesDeAgir(true);
+  let mudou = false;
+  partidasDoTorneio(torneioId).forEach(function (p) {
+    if (conferirPrazoDaSala(p)) mudou = true;
+  });
+  return mudou;
+}
+
+const CODIGO_DA_SALA = /^[A-Za-z0-9]{6}$/; // o código da sala do Bellator tem 6 caracteres
+
+function informarCodigoDaSala(partidaId, codigo) {
   const eu = usuarioLogado();
   const partida = buscarPartida(partidaId);
   codigo = String(codigo || '').trim();
-  if (!eu || !partida) return { ok: false, erro: 'Entre na sua conta primeiro.' };
+  if (!eu || !partida || !partida.sala) return { ok: false, erro: 'Partida sem sala.' };
+  if (conferirPrazoDaSala(partida)) return { ok: false, erro: 'O prazo acabou: a partida foi decidida por W.O.' };
+  const sala = partida.sala;
+  if (sala.fase !== 'codigo') return { ok: false, erro: 'O código desta partida já foi enviado.' };
+  if (sala.anfitriao !== eu.id) return { ok: false, erro: 'Só o jogador sorteado pode enviar o código da sala.' };
+  if (!CODIGO_DA_SALA.test(codigo)) return { ok: false, erro: 'O código da sala tem exatamente 6 letras ou números, sem espaços.' };
+
   const torneio = buscarTorneio(partida.torneioId);
-  if (!souJogadorDaPartida(partida) && !souOrganizador(torneio)) return { ok: false, erro: 'Só quem joga a partida pode salvar o código da sala.' };
+  const minutos = torneio.prazoConfirmacaoMin || PRAZO_CONFIRMACAO_PADRAO;
+  sala.denunciado = null;
+  sala.codigo = codigo;
+  sala.codigoEm = new Date().toISOString();
+  sala.fase = 'confirmacao';
+  sala.prazo = new Date(Date.now() + minutos * 60000).toISOString();
+  notificar(sala.convidado, eu.usuario + ' criou a sala. Código: ' + codigo + '. Entre e confirme em até ' + minutos + ' min.', 'partida.html?id=' + partida.id);
+  if (torneio.organizador !== eu.id && torneio.organizador !== sala.convidado) {
+    notificar(torneio.organizador, 'Código enviado na partida ' + nomeParticipante(torneio, partida.a) + ' x ' + nomeParticipante(torneio, partida.b) + ': ' + codigo + '. Confira se é um código de verdade.', 'partida.html?id=' + partida.id);
+  }
+  salvarBanco();
+  return { ok: true };
+}
+
+function confirmarEntradaNaSala(partidaId) {
+  const eu = usuarioLogado();
+  const partida = buscarPartida(partidaId);
+  if (!eu || !partida || !partida.sala) return { ok: false, erro: 'Partida sem sala.' };
+  if (conferirPrazoDaSala(partida)) return { ok: false, erro: 'O prazo acabou: a partida foi decidida por W.O.' };
+  const sala = partida.sala;
+  if (sala.fase !== 'confirmacao') return { ok: false, erro: 'Ainda não há código para confirmar.' };
+  if (sala.convidado !== eu.id) return { ok: false, erro: 'Só o outro jogador confirma que entrou na sala.' };
+
+  sala.fase = 'jogando';
+  sala.confirmouEm = new Date().toISOString();
+  sala.prazo = null;
+  notificar(sala.anfitriao, eu.usuario + ' confirmou que entrou na sala. Podem jogar!', 'partida.html?id=' + partida.id);
+  salvarBanco();
+  return { ok: true };
+}
+
+// O convidado avisa o organizador que o código não funciona (ele ainda pode confirmar depois)
+function denunciarCodigoDaSala(partidaId) {
+  const eu = usuarioLogado();
+  const partida = buscarPartida(partidaId);
+  if (!eu || !partida || !partida.sala) return { ok: false, erro: 'Partida sem sala.' };
+  const sala = partida.sala;
+  if (sala.fase !== 'confirmacao' || partida.status !== 'agendada') return { ok: false, erro: 'Não há código para avisar agora.' };
+  if (sala.convidado !== eu.id) return { ok: false, erro: 'Só o outro jogador pode avisar que o código não funciona.' };
+  const torneio = buscarTorneio(partida.torneioId);
+  sala.denunciado = { por: eu.id, em: new Date().toISOString() };
+  notificar(torneio.organizador, eu.usuario + ' avisou que o código ' + sala.codigo + ' não funciona. Confira e decida.', 'partida.html?id=' + partida.id);
+  salvarBanco();
+  return { ok: true };
+}
+
+// Organizador: o código é falso/gracinha -> W.O. para quem enviou
+function reprovarCodigoDaSala(partidaId) {
+  const partida = buscarPartida(partidaId);
+  const torneio = partida && buscarTorneio(partida.torneioId);
+  if (!partida || !souOrganizador(torneio)) return { ok: false, erro: 'Só o organizador pode fazer isso.' };
+  const sala = partida.sala;
+  if (!sala || partida.status !== 'agendada' || sala.fase !== 'confirmacao') return { ok: false, erro: 'Não há código para reprovar agora.' };
+  if (souJogadorDaPartida(partida)) return { ok: false, erro: 'Você joga esta partida, então não pode reprovar o código do adversário.' };
+  decidirPorWO(partida, sala.anfitriao, 'enviou um código de sala inválido');
+  return { ok: true };
+}
+
+// Organizador: pede um novo código (o código atual é apagado e o prazo recomeça)
+function pedirNovoCodigoDaSala(partidaId) {
+  const partida = buscarPartida(partidaId);
+  const torneio = partida && buscarTorneio(partida.torneioId);
+  if (!partida || !souOrganizador(torneio)) return { ok: false, erro: 'Só o organizador pode fazer isso.' };
+  const sala = partida.sala;
+  if (!sala || partida.status !== 'agendada' || sala.fase !== 'confirmacao') return { ok: false, erro: 'Não há código para trocar agora.' };
+  const minutos = torneio.prazoCodigoMin || PRAZO_CODIGO_PADRAO;
+  sala.fase = 'codigo';
+  sala.codigo = null;
+  sala.codigoEm = null;
+  sala.denunciado = null;
+  sala.prazo = new Date(Date.now() + minutos * 60000).toISOString();
+  notificar(sala.anfitriao, 'O organizador pediu um novo código de sala. Envie em até ' + minutos + ' min.', 'partida.html?id=' + partida.id);
+  salvarBanco();
+  return { ok: true };
+}
+
+// ---- ferramentas do organizador ----
+function darMaisTempoNaSala(partidaId) {
+  const partida = buscarPartida(partidaId);
+  const torneio = partida && buscarTorneio(partida.torneioId);
+  if (!partida || !souOrganizador(torneio)) return { ok: false, erro: 'Só o organizador pode fazer isso.' };
+  const sala = partida.sala;
+  if (!sala || partida.status !== 'agendada' || (sala.fase !== 'codigo' && sala.fase !== 'confirmacao')) return { ok: false, erro: 'Não há prazo correndo nesta partida.' };
+  const minutos = sala.fase === 'codigo' ? (torneio.prazoCodigoMin || PRAZO_CODIGO_PADRAO) : (torneio.prazoConfirmacaoMin || PRAZO_CONFIRMACAO_PADRAO);
+  sala.prazo = new Date(Date.now() + minutos * 60000).toISOString();
+  salvarBanco();
+  return { ok: true };
+}
+
+function sortearAnfitriaoDeNovo(partidaId) {
+  const partida = buscarPartida(partidaId);
+  const torneio = partida && buscarTorneio(partida.torneioId);
+  if (!partida || !souOrganizador(torneio)) return { ok: false, erro: 'Só o organizador pode fazer isso.' };
   if (partida.status !== 'agendada') return { ok: false, erro: 'Esta partida já foi encerrada.' };
-  if (codigo.length < 2 || codigo.length > 60) return { ok: false, erro: 'Cole o código da sala (de 2 a 60 caracteres).' };
-
-  partida.codigoSala = codigo;
-  partida.codigoSalaPor = eu.id;
-  partida.codigoSalaEm = new Date().toISOString();
-
-  jogadoresDoParticipante(torneio, partida.a).concat(jogadoresDoParticipante(torneio, partida.b)).forEach(function (id) {
-    if (id !== eu.id) notificar(id, eu.usuario + ' criou a sala da partida. Código: ' + codigo, 'partida.html?id=' + partida.id);
-  });
+  partida.sala = null;
+  partida.envios = {};
+  partida.disputa = false;
+  prepararSala(partida, torneio);
   salvarBanco();
   return { ok: true };
 }
@@ -970,6 +1183,7 @@ function enviarResultadoComProva(partidaId, placarA, placarB, imagem) {
   if (partida.status !== 'agendada') return { ok: false, erro: 'Esta partida já foi encerrada.' };
   const lado = ladoDoJogadorNaPartida(partida, eu.id);
   if (!lado) return { ok: false, erro: 'Só quem joga a partida envia o resultado com print.' };
+  if (partida.sala && partida.sala.fase !== 'jogando') return { ok: false, erro: 'Antes do placar, a sala precisa ser criada e a entrada confirmada.' };
 
   placarA = parseInt(placarA, 10);
   placarB = parseInt(placarB, 10);

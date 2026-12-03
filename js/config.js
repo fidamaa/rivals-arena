@@ -13,5 +13,5 @@
    Se deixar as duas vazias, o site funciona como antes, guardando os
    dados só no navegador (localStorage).
    ===================================================================== */
-const SUPABASE_URL = 'https://jruikhpssrunqoqruute.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_f7FSebjcKpY3bx9YjK0WYQ_X-Kva1ZW';
+const SUPABASE_URL = '';
+const SUPABASE_ANON_KEY = '';

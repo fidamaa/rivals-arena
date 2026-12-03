@@ -41,13 +41,23 @@ Pelo Git: copie o conteúdo por cima da pasta do repositório e rode `git add -A
 Crie um torneio no site e abra o site em outro navegador (ou no celular): o torneio tem que aparecer lá.
 No Supabase, o número de linhas da tabela `registros` aumenta.
 
+## Criar torneio (para testes ao vivo)
+- O torneio é só **duelo 1v1** (único modo multiplayer online do Bellator), em eliminação simples: vários duelos até o duelo final.
+- O **início** aceita qualquer dia e horário (botão **AGORA**). Quem criou pode clicar em **Iniciar torneio** quando quiser, com pelo menos 2 inscritos (use "Preencher com exemplos" para completar as vagas).
+- Dois prazos configuráveis na criação (padrão 5 e 3 minutos; para testar rápido use 1 e 1).
+
 ## Campeonato: ponte site ↔ jogo (sem mexer no jogo)
-Na página da partida:
-1. Um jogador abre o Bellator, **cria a sala** e copia o código.
-2. Cola o código em **Sala do jogo** e clica em SALVAR. O outro jogador vê o código na página (atualiza sozinho em até 6 segundos) e entra na mesma sala pelo jogo.
-3. Depois da partida, **cada lado** digita o placar e anexa um **print** da tela final.
-4. Placares iguais: o resultado é confirmado sozinho e o vencedor avança.
-   Placares diferentes: a partida fica "em disputa" e o organizador decide olhando os prints (o envio do organizador vale na hora).
+Cada partida segue estes passos na página da partida:
+1. **Sorteio:** o site sorteia um dos dois jogadores para criar a sala.
+2. **Código:** o sorteado abre o Bellator, cria a sala, cola o código e clica em **ENVIAR CÓDIGO**. O código tem **exatamente 6 letras ou números** (o site recusa qualquer outra coisa). Se o prazo acabar, ele perde por **W.O.**
+3. **Confirmação:** o outro jogador vê o código, entra na sala e clica em **CONFIRMAR QUE ENTREI NA SALA**. Se o prazo acabar, ele perde por **W.O.**
+4. **Resultado:** depois do duelo, cada lado digita o placar e anexa um **print**.
+   Placares iguais: confirmado sozinho e o vencedor avança (a próxima partida já ganha novo sorteio).
+   Placares diferentes: "em disputa", e o organizador decide olhando os prints (o envio do organizador vale na hora).
+- O organizador é avisado quando um código é enviado (a notificação mostra o código) e vê o código na partida para conferir se é de verdade.
+- Se o outro jogador clicar em **O CÓDIGO NÃO FUNCIONA**, o organizador é avisado. Ele pode **PEDIR NOVO CÓDIGO** ou reprovar com **CÓDIGO FALSO: W.O.** (quem enviou perde). Se o organizador também joga aquela partida, ele não pode reprovar o código do adversário.
+- Outras ferramentas do organizador na partida: **DAR MAIS TEMPO** e **SORTEAR DE NOVO**.
+- Os prazos são conferidos quando alguém abre a partida ou o torneio (não existe servidor). A contagem regressiva aparece na tela e, ao zerar, o W.O. é decidido na hora.
 
 ## Limitações (bom citar no TCC)
 - A chave pública fica no código e as regras (RLS) liberam leitura e escrita para o site. Serve para demonstração, mas qualquer pessoa técnica consegue ler e alterar a tabela. A senha é guardada com um resumo simples feito no navegador.

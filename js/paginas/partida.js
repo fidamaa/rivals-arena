@@ -50,7 +50,8 @@ function mostrarPartida() {
 
   // Formulário de resultado
   const organizador = souOrganizador(torneio);
-  document.getElementById('caixaResultado').hidden = !podeEnviarResultado(partida);
+  const salaPendente = !!partida.sala && partida.sala.fase !== 'jogando';
+  document.getElementById('caixaResultado').hidden = !podeEnviarResultado(partida) || (salaPendente && !organizador);
   document.getElementById('campoProva').hidden = organizador;
   document.getElementById('textoResultado').hidden = false;
   mostrarEstadoDosEnvios(partida, torneio, organizador);
@@ -96,27 +97,114 @@ function mostrarEstadoDosEnvios(partida, torneio, organizador) {
   caixa.textContent = textos.join(' ');
 }
 
-// Sala do jogo: código criado dentro do Bellator
+// Sala do duelo: sorteio, código, confirmação e prazos
+function textoContagem(prazoIso) {
+  const restante = Math.max(0, Math.floor((new Date(prazoIso) - new Date()) / 1000));
+  return doisDigitos(Math.floor(restante / 60)) + ':' + doisDigitos(restante % 60);
+}
+
 function mostrarSala(partida, torneio, organizador) {
   const caixa = document.getElementById('caixaSala');
-  const pode = (souJogadorDaPartida(partida) || organizador) && partida.status === 'agendada';
-  caixa.hidden = !pode;
-  if (!pode) return;
-  const atual = document.getElementById('codigoSalaAtual');
-  if (partida.codigoSala) {
-    const autor = buscarJogador(partida.codigoSalaPor);
-    atual.innerHTML = '<p class="rotulo" style="margin-bottom:6px">Código da sala' + (autor ? ' (criado por ' + escaparHtml(autor.usuario) + ')' : '') + '</p>' +
-      '<div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px">' +
-      '<strong id="textoCodigoSala" style="font-size:1.3rem; letter-spacing:.06em; word-break:break-all">' + escaparHtml(partida.codigoSala) + '</strong>' +
-      '<button class="btn btn-ghost btn-sm" type="button" id="botaoCopiarCodigo">COPIAR</button></div>';
-    document.getElementById('botaoCopiarCodigo').addEventListener('click', function () {
-      const texto = partida.codigoSala;
-      if (navigator.clipboard) navigator.clipboard.writeText(texto).then(function () { mostrarAviso('Código copiado!', 'sucesso'); });
-      else mostrarAviso('Código: ' + texto, 'sucesso');
-    });
-  } else {
-    atual.innerHTML = '<p style="font-size:.82rem; margin-bottom:14px; color:var(--dim)">Ninguém salvou o código ainda.</p>';
+  const conteudo = document.getElementById('conteudoSala');
+  const eu = usuarioLogado();
+  const sala = partida.sala;
+  const souDaSala = !!sala && !!eu && (sala.anfitriao === eu.id || sala.convidado === eu.id);
+  const mostrar = !!sala && (souDaSala || organizador);
+  caixa.hidden = !mostrar;
+  if (!mostrar) return;
+
+  const nomeAnfitriao = nomeParticipante(torneio, sala.anfitriao);
+  const nomeConvidado = nomeParticipante(torneio, sala.convidado);
+  const souAnfitriao = !!eu && sala.anfitriao === eu.id;
+  const souConvidado = !!eu && sala.convidado === eu.id;
+  const contagem = function (rotulo) {
+    return '<p class="rotulo" style="margin:12px 0 4px">' + rotulo + '</p><strong id="contagemSala" data-prazo="' + escaparHtml(sala.prazo) + '" style="font-size:1.6rem">' + textoContagem(sala.prazo) + '</strong>';
+  };
+  const blocoCodigo = sala.codigo
+    ? '<p class="rotulo" style="margin:12px 0 6px">Código da sala</p>' +
+      '<div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:6px">' +
+      '<strong style="font-size:1.3rem; letter-spacing:.06em; word-break:break-all">' + escaparHtml(sala.codigo) + '</strong>' +
+      '<button class="btn btn-ghost btn-sm" type="button" id="botaoCopiarCodigo">COPIAR</button></div>'
+    : '';
+
+  let html = '';
+  if (partida.status === 'finalizada') {
+    html = partida.wo
+      ? '<p style="font-size:.9rem"><b>W.O.:</b> ' + escaparHtml(nomeParticipante(torneio, partida.wo.perdedor)) + ' ' + escaparHtml(partida.wo.motivo) + '.</p>'
+      : '<p style="font-size:.85rem; color:var(--dim)">Sala encerrada.</p>';
+  } else if (sala.fase === 'codigo') {
+    if (souAnfitriao) {
+      html = '<p style="font-size:.9rem"><b>Você foi sorteado para criar a sala.</b> Abra o Bellator, crie a sala, copie o código e cole abaixo. Se o tempo acabar, você perde por W.O.</p>' +
+        contagem('Tempo para enviar o código') +
+        '<form class="formulario-chat" id="formSala" style="margin-top:12px"><input type="text" id="codigoSala" maxlength="6" minlength="6" pattern="[A-Za-z0-9]{6}" autocomplete="off" autocapitalize="characters" placeholder="Código de 6 caracteres" aria-label="Código da sala (6 caracteres)" style="letter-spacing:.15em; text-transform:uppercase"><button class="btn btn-primary btn-sm" type="submit">ENVIAR CÓDIGO</button></form>';
+    } else {
+      html = '<p style="font-size:.9rem"><b>' + escaparHtml(nomeAnfitriao) + '</b> foi sorteado para criar a sala e passar o código. Se não passar a tempo, perde por W.O.</p>' + contagem('Tempo para enviar o código');
+    }
+  } else if (sala.fase === 'confirmacao') {
+    if (souConvidado) {
+      html = '<p style="font-size:.9rem"><b>' + escaparHtml(nomeAnfitriao) + '</b> criou a sala. Entre no Bellator com o código abaixo e depois confirme. Se o tempo acabar, você perde por W.O.</p>' + blocoCodigo + contagem('Tempo para confirmar') +
+        '<div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:12px">' +
+        '<button class="btn btn-primary" type="button" id="botaoConfirmarSala">CONFIRMAR QUE ENTREI NA SALA</button>' +
+        (sala.denunciado ? '<small style="align-self:center; color:var(--dim)">O organizador já foi avisado.</small>' : '<button class="btn btn-ghost" type="button" id="botaoDenunciarCodigo">O CÓDIGO NÃO FUNCIONA</button>') +
+        '</div>';
+    } else {
+      html = '<p style="font-size:.9rem">Código enviado. Aguardando <b>' + escaparHtml(nomeConvidado) + '</b> entrar na sala e confirmar.</p>' + blocoCodigo + contagem('Tempo para confirmar');
+    }
+  } else if (sala.fase === 'jogando') {
+    html = '<p style="font-size:.9rem"><b>Sala confirmada!</b> Joguem o duelo e, no fim, cada lado envia o placar com o print da tela.</p>' + blocoCodigo;
   }
+
+  if (organizador && partida.status === 'agendada') {
+    const aviso = (sala.fase === 'confirmacao' && sala.denunciado)
+      ? '<p style="width:100%; font-size:.85rem; color:var(--orange); margin:0">' + escaparHtml(nomeConvidado) + ' avisou que o código não funciona. Confira o código acima.</p>' : '';
+    const dicaCodigo = (sala.fase === 'confirmacao')
+      ? '<p style="width:100%; font-size:.8rem; color:var(--dim); margin:0">Confira se o código enviado parece de verdade (6 letras ou números). Se for gracinha, reprove: quem enviou perde por W.O.</p>' : '';
+    html += '<div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:16px; padding-top:14px; border-top:1px solid var(--line-2)">' +
+      '<span class="rotulo" style="width:100%">Ferramentas do organizador</span>' + aviso + dicaCodigo +
+      (sala.fase === 'confirmacao' ? (souDaSala ? '' : '<button class="btn btn-ghost btn-sm" type="button" id="botaoReprovarCodigo">CÓDIGO FALSO: W.O.</button>') + '<button class="btn btn-ghost btn-sm" type="button" id="botaoNovoCodigo">PEDIR NOVO CÓDIGO</button>' : '') +
+      (sala.fase === 'codigo' || sala.fase === 'confirmacao' ? '<button class="btn btn-ghost btn-sm" type="button" id="botaoMaisTempo">DAR MAIS TEMPO</button>' : '') +
+      '<button class="btn btn-ghost btn-sm" type="button" id="botaoSortearDeNovo">SORTEAR DE NOVO</button></div>';
+  }
+  conteudo.innerHTML = html;
+
+  const copiar = document.getElementById('botaoCopiarCodigo');
+  if (copiar) copiar.addEventListener('click', function () {
+    if (navigator.clipboard) navigator.clipboard.writeText(sala.codigo).then(function () { mostrarAviso('Código copiado!', 'sucesso'); });
+    else mostrarAviso('Código: ' + sala.codigo, 'sucesso');
+  });
+  const formSala = document.getElementById('formSala');
+  if (formSala) formSala.addEventListener('submit', function (evento) {
+    evento.preventDefault();
+    if (avisarResultado(informarCodigoDaSala(idDaPartida, document.getElementById('codigoSala').value), 'Código enviado! Agora o outro jogador tem que entrar e confirmar.')) {
+      mostrarPartida(); montarAreaDoUsuario();
+    }
+  });
+  const confirmar = document.getElementById('botaoConfirmarSala');
+  if (confirmar) confirmar.addEventListener('click', function () {
+    if (avisarResultado(confirmarEntradaNaSala(idDaPartida), 'Entrada confirmada! Bom duelo!')) { mostrarPartida(); montarAreaDoUsuario(); }
+  });
+  const denunciar = document.getElementById('botaoDenunciarCodigo');
+  if (denunciar) denunciar.addEventListener('click', function () {
+    if (avisarResultado(denunciarCodigoDaSala(idDaPartida), 'O organizador foi avisado.')) mostrarPartida();
+  });
+  const reprovar = document.getElementById('botaoReprovarCodigo');
+  if (reprovar) reprovar.addEventListener('click', function () {
+    if (!confirm('Reprovar o código? Quem enviou perde a partida por W.O. e isso não pode ser desfeito.')) return;
+    if (avisarResultado(reprovarCodigoDaSala(idDaPartida), 'Código reprovado: W.O. registrado.')) { mostrarPartida(); montarAreaDoUsuario(); }
+  });
+  const novoCodigo = document.getElementById('botaoNovoCodigo');
+  if (novoCodigo) novoCodigo.addEventListener('click', function () {
+    if (avisarResultado(pedirNovoCodigoDaSala(idDaPartida), 'Novo código solicitado ao anfitrião.')) mostrarPartida();
+  });
+  const maisTempo = document.getElementById('botaoMaisTempo');
+  if (maisTempo) maisTempo.addEventListener('click', function () {
+    if (avisarResultado(darMaisTempoNaSala(idDaPartida), 'Prazo reiniciado.')) mostrarPartida();
+  });
+  const sortear = document.getElementById('botaoSortearDeNovo');
+  if (sortear) sortear.addEventListener('click', function () {
+    if (!confirm('Sortear o anfitrião de novo? Os prazos e os envios desta partida recomeçam.')) return;
+    if (avisarResultado(sortearAnfitriaoDeNovo(idDaPartida), 'Novo sorteio feito.')) mostrarPartida();
+  });
 }
 
 // Prints dos dois lados (ajuda o organizador a conferir)
@@ -241,14 +329,6 @@ document.getElementById('formResultado').addEventListener('submit', function (ev
   });
 });
 
-document.getElementById('formSala').addEventListener('submit', function (evento) {
-  evento.preventDefault();
-  const campo = document.getElementById('codigoSala');
-  if (avisarResultado(definirCodigoDaSala(idDaPartida, campo.value), 'Código da sala salvo!')) {
-    campo.value = '';
-    mostrarPartida();
-  }
-});
 
 document.getElementById('formChat').addEventListener('submit', function (evento) {
   evento.preventDefault();
@@ -259,7 +339,26 @@ document.getElementById('formChat').addEventListener('submit', function (evento)
   mostrarChat(buscarPartida(idDaPartida));
 });
 
+// Partida antiga sem sala: quem joga ou organiza ganha a sala ao abrir. Depois confere o prazo.
+(function () {
+  const partida = buscarPartida(idDaPartida);
+  const torneioDaPartida = buscarTorneio(partida.torneioId);
+  if (souJogadorDaPartida(partida) || souOrganizador(torneioDaPartida)) garantirSala(idDaPartida);
+  verificarPrazoDaPartida(idDaPartida);
+})();
+
 mostrarPartida();
+
+// Contagem regressiva: atualiza a cada segundo e, ao zerar, confere o W.O.
+setInterval(function () {
+  const rel = document.getElementById('contagemSala');
+  if (!rel) return;
+  rel.textContent = textoContagem(rel.dataset.prazo);
+  if (new Date(rel.dataset.prazo) <= new Date()) {
+    if (verificarPrazoDaPartida(idDaPartida)) montarAreaDoUsuario();
+    mostrarPartida();
+  }
+}, 1000);
 
 // Atualiza sozinho a cada poucos segundos (o outro jogador pode salvar o código ou enviar o placar)
 let versaoDaPartida = JSON.stringify(buscarPartida(idDaPartida));
