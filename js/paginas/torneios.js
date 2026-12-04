@@ -4,8 +4,6 @@
    ===================================================================== */
 
 const campoBusca = document.getElementById('buscaTorneio');
-const seletorModo = document.getElementById('filtroModo');
-const seletorModoDeJogo = document.getElementById('filtroModoDeJogo');
 const seletorOrdem = document.getElementById('ordenarTorneios');
 const listaTorneios = document.getElementById('listaTorneios');
 const contagem = document.getElementById('contagemTorneios');
@@ -20,8 +18,6 @@ function mostrarTorneios() {
   // 1) Filtra
   let lista = banco.torneios.filter(function (t) {
     if (busca && t.nome.toLowerCase().indexOf(busca) === -1) return false;
-    if (seletorModo.value && t.modo !== seletorModo.value) return false;
-    if (seletorModoDeJogo.value && t.modoDeJogo !== seletorModoDeJogo.value) return false;
     if (statusEscolhido === 'meus') {
       return eu && (t.organizador === eu.id || participacaoDoJogador(t, eu.id));
     }
@@ -61,17 +57,13 @@ chips.forEach(function (chip) {
 });
 
 campoBusca.addEventListener('input', mostrarTorneios);
-seletorModo.addEventListener('change', mostrarTorneios);
-seletorModoDeJogo.addEventListener('change', mostrarTorneios);
 seletorOrdem.addEventListener('change', mostrarTorneios);
 
-// Permite abrir já filtrado, ex.: torneios.html?status=andamento ou ?modoDeJogo=Mata-Mata
+// Permite abrir já filtrado, ex.: torneios.html?status=andamento
 const statusDaUrl = parametroDaUrl('status');
 if (statusDaUrl) {
   chips.forEach(function (c) { c.classList.toggle('ativo', c.getAttribute('data-status') === statusDaUrl); });
   statusEscolhido = statusDaUrl;
 }
-if (parametroDaUrl('modoDeJogo')) seletorModoDeJogo.value = parametroDaUrl('modoDeJogo');
-if (parametroDaUrl('modo')) seletorModo.value = parametroDaUrl('modo');
 
 mostrarTorneios();
